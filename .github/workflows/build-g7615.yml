@@ -37,7 +37,7 @@ on:
       with_wifi:
         description: '启用 MT7916 Wi-Fi（mt76 开源驱动 + 固件）'
         required: false
-        default: false
+        default: true
         type: boolean
       upload_release:
         description: '把固件发布到 GitHub Releases'
@@ -188,6 +188,23 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      # ── 应用插件与 DTS 补丁 ──
+      # 1) 打开 PCIe/WOE（MT7916 无线必需，原厂 DTS 为冷启动避让全禁用）
+      # 2) honk(eBPF)+BTF / OAF / MaoFan 主题 / NPU 加速
+      # 3) Linux 7.3 + GCC14 的 strncpy 隐式声明根治补丁
+      # 脚本在 clone 的上游源码根目录内运行。
+      - name: Apply plugins & DTS patch (wifi / honk / OAF / MaoFan)
+        working-directory: wrt
+        run: |
+          set -euo pipefail
+          bash ../scripts/apply-plugins.sh .
+          echo "=== 插件补丁应用完成，核对关键项 ==="
+          echo "-- DTS PCIe/WOE 节点状态 --"
+          grep -A2 -E '^&((pcie[0-2])|(woe)) ' target/linux/zte/files/arch/arm64/boot/dts/zte/zx279132-zte-g7615.dts || true
+          echo "-- 插件包就位 --"
+          for p in package/kernel/mac80211/Makefile; do [ -f "$p" ] && echo "  OK $p"; done
+          grep -q -- '-include linux/string.h' include/kernel-defaults.mk && echo "  OK kernel string.h 注入" || { echo "  WARN kernel string.h 注入未命中"; }
+
       - name: Configure G7615 only
         working-directory: wrt
         env:
@@ -204,6 +221,30 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y"
           } > .config
 
+          # ── 用户要求的插件全家桶：HONK(+BTF) / OAF / MaoFan 主题 ──
+          # honk 依赖：内核 BTF + dwarves + 若干内核选项，缺一 honk-core 就跑不起来。
+          {
+            echo "CONFIG_PACKAGE_honk=y"
+            echo "CONFIG_PACKAGE_luci-app-honk=y"
+            echo "CONFIG_PACKAGE_kmod-oaf=y"
+            echo "CONFIG_PACKAGE_appfilter=y"
+            echo "CONFIG_PACKAGE_luci-app-oaf=y"
+            echo "CONFIG_PACKAGE_luci-app-appfilter=y"
+            echo "CONFIG_PACKAGE_maofan-data=y"
+            echo "CONFIG_PACKAGE_maofan-stun=y"
+            echo "CONFIG_PACKAGE_luci-app-maofan=y"
+            echo "CONFIG_PACKAGE_luci-theme-maofan=y"
+            echo "CONFIG_PACKAGE_nlbwmon=y"
+            echo "CONFIG_PACKAGE_luci-app-nlbwmon=y"
+            # honk / eBPF / CO-RE 所需内核选项
+            echo "CONFIG_KERNEL_DEBUG_INFO_BTF=y"
+            echo "CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES=y"
+            echo "CONFIG_KERNEL_MODULE_ALLOW_BTF_MISMATCH=y"
+            echo "CONFIG_DWARVES=y"
+            echo "CONFIG_BPF=y"
+            echo "CONFIG_BPF_SYSCALL=y"
+          } >> .config
+
           if [ "${WITH_WIFI:-false}" = "true" ]; then
             echo "--- 追加 MT7916 Wi-Fi（上游 README 方式 A：开源 mt76）---"
             {
@@ -215,6 +256,12 @@ jobs:
           fi
 
           make defconfig
+
+          # 校验插件是否被 defconfig 接受（软校验：记录但不中止，避免个别符号改名导致整编失败）
+          echo "=== 插件符号命中检查 ==="
+          for sym in CONFIG_PACKAGE_honk CONFIG_PACKAGE_luci-app-honk CONFIG_PACKAGE_kmod-oaf CONFIG_PACKAGE_luci-theme-maofan CONFIG_PACKAGE_kmod-mt7915e; do
+            if grep -q "^${sym}=y" .config; then echo "  OK   $sym"; else echo "  MISS $sym（该包可能依赖未满足，请人工复核）"; fi
+          done
 
           echo "=== 关键配置校验 ==="
           missing=0

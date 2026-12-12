@@ -75,3 +75,25 @@ make defconfig && make -j$(nproc)
 
 - G7615 在上游标记为**测试阶段、未实机验证**，刷机前先确认自己的分区方案和救砖手段。
 - 本仓库只是编译壳子；机型支持、驱动、PON 校准等问题的上游在 [fxfall/ZWRT](https://github.com/fxfall/ZWRT)，提 Issue 请提给上游。
+
+---
+
+## 本 fork 的改动（相对 Mr-Weik/ZTE_G7615_CT 原版）
+
+在原版成熟编译框架基础上，加入以下定制，**无线默认开启**：
+
+1. **MT7916 无线可用**：`scripts/apply-plugins.sh` 打 DTS 补丁，打开原厂禁用的
+   `pcie0/1/2` + `msi0/1/2` + `woe` 节点（原版只加驱动包但 PCIe 总线是关的，
+   驱动扫不到硬件，无线起不来）。
+2. **HONK（eBPF 透明代理）+ BTF**：kenzok8 官方源 + 内核 BTF/CO-RE 依赖全开。
+3. **OAF 应用过滤**：destan19 官方源 + Linux 7.3/GCC14 编译补丁。
+4. **MaoFan 主题**：huladabang 官方源 4 包全装并设为默认。
+5. **strncpy 根治补丁**：Linux 7.3 + GCC14 下 mac80211 backports 的
+   `trace.h:1805` 隐式声明，走内核 KCFLAGS 强制 include `linux/string.h`。
+
+无线开关 `with_wifi` 默认已改为 `true`。手动触发编译直接 `Run workflow` 即可。
+产物与原版一致：`*-squashfs-sysupgrade.bin` + `*-initramfs.itb`，发布到 Releases。
+
+> 风险提示：上游把 PCIe 关掉是因为冷启动约 60% 概率挂 AXI 总线。本 fork 为
+> 启用无线已接受该风险；若遇冷启动卡住，先用 initramfs.itb 内存镜像试跑，
+> 不动 Flash 即可回退。
